@@ -6,6 +6,8 @@ import sqlite3
 URL_CATALOGUE = "https://books.toscrape.com/"
 CHEMIN_VENTES = "data/sales_raw.csv"
 CHEMIN_REFERENTIEL = "data/bookworld_reference.db"
+URL_TAUX = "https://api.frankfurter.dev/v2/rate/XXX/EUR"
+TAUX_SECOURS = 1.1992  # taux GBP→EUR relevé le JJ/MM/2026, utilisé si l'API ne répond pas
 
 def extract_catalog():
     """Scrape la première page du catalogue et renvoie le titre et le prix (GBP) des livres."""
@@ -65,6 +67,20 @@ def extract_reference():
     return pays, canaux
 
 
+def extract_exchange_rate():
+    """Récupère le taux GBP → EUR via l'API Frankfurter, avec un taux de secours en cas d'échec."""
+    try:
+        response = requests.get(URL_TAUX, timeout=10)
+        response.raise_for_status()
+        donnees = response.json()
+        taux = donnees["rate"]
+        print("Taux GBP → EUR du", donnees["date"], ":", taux)
+        return taux
+    except (requests.RequestException, KeyError) as erreur:
+        print("API de change indisponible :", erreur)
+        print("Taux de secours utilisé :", TAUX_SECOURS)
+        return TAUX_SECOURS
+
 if __name__ == "__main__":
     catalogue = extract_catalog()
     print(catalogue)
@@ -77,3 +93,5 @@ if __name__ == "__main__":
     pays, canaux = extract_reference()
     print(pays)
     print(canaux)
+
+    taux = extract_exchange_rate()
