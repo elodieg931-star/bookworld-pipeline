@@ -2,12 +2,15 @@ import requests
 import pandas as pd
 from bs4 import BeautifulSoup
 import sqlite3
+import os
 
 URL_CATALOGUE = "https://books.toscrape.com/"
 CHEMIN_VENTES = "data/sales_raw.csv"
 CHEMIN_REFERENTIEL = "data/bookworld_reference.db"
 URL_TAUX = "https://api.frankfurter.dev/v2/rate/GBP/EUR"
 TAUX_SECOURS = 1.1992  # taux GBP→EUR relevé le 12/06/2026, utilisé si l'API ne répond pas
+CHEMIN_SCHEMA = "schema_final.sql"
+CHEMIN_BASE_FINALE = "output/bookworld_final.db"
 
 def extract_catalog():
     """Scrape la première page du catalogue et renvoie le titre et le prix (GBP) des livres."""
@@ -108,7 +111,54 @@ def transform(ventes, catalogue, pays, taux):
     ).round(2)
 
     print("Total commandes :", sales_by_country["total_orders"].sum())
-    return sales_by_country
+    return df, sales_by_country
+
+
+def prepare_tables(detail, pays, canaux, sales_by_country):
+    """Prépare les tables de la base finale (modèle en étoile), sans donnée personnelle."""
+    # Pays : référentiel + pays vendus mais absents du référentiel (NL), signalés "Non référencé"
+    pays_manquants = detail.loc[
+        ~detail["country_code"].isin(pays["country_code"]),
+        ["country_code", "country_name"],
+    ].drop_duplicates()
+    countries = pd.concat([pays, pays_manquants], ignore_index=True)
+
+    # Livres : un livre par ligne, avec son prix
+    books = detail[["book_id", "title", "price_gbp"]].drop_duplicates()
+
+    # Ventes : une ligne par commande, uniquement des codes (normalisation)
+    sales = detail[["order_id", "order_date", "book_id", "country_code", "channel_code",
+                    "quantity", "discount_rate", "revenue_gbp", "revenue_eur"]]
+
+    # Ordre important : les tables référencées avant celles qui les utilisent
+    return {
+        "countries": countries,
+        "channels": canaux,
+        "books": books,
+        "sales": sales,
+        "sales_by_country": sales_by_country,
+    }
+
+def load(tables):
+    """Crée la base finale à partir de schema_final.sql et y écrit les tables."""
+    os.makedirs("output", exist_ok=True)
+    connexion = sqlite3.connect(CHEMIN_BASE_FINALE)
+    connexion.execute("PRAGMA foreign_keys = ON")
+
+    # 1. Créer les tables vides (avec clés primaires et étrangères)
+    with open(CHEMIN_SCHEMA, encoding="utf-8") as fichier:
+        connexion.executescript(fichier.read())
+
+    # 2. Remplir chaque table, dans l'ordre du dictionnaire
+    for nom, table in tables.items():
+        table.to_sql(nom, connexion, if_exists="append", index=False)
+        print(nom, ":", len(table), "lignes écrites")
+
+    # 3. Vérifier qu'aucune relation n'est cassée
+    print("Clés étrangères invalides :", connexion.execute("PRAGMA foreign_key_check").fetchall())
+
+    connexion.commit()
+    connexion.close()
 
 
 if __name__ == "__main__":
@@ -126,5 +176,11 @@ if __name__ == "__main__":
 
     taux = extract_exchange_rate()
 
-    sales_by_country = transform(ventes, catalogue, pays, taux)
+    detail, sales_by_country = transform(ventes, catalogue, pays, taux)
     print(sales_by_country.sort_values("total_revenue_gbp", ascending=False))
+
+    tables = prepare_tables(detail, pays, canaux, sales_by_country)
+    for nom, table in tables.items():
+        print(nom, ":", len(table), "lignes")
+
+    load(tables)
