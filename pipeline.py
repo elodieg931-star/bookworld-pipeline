@@ -6,8 +6,8 @@ import sqlite3
 URL_CATALOGUE = "https://books.toscrape.com/"
 CHEMIN_VENTES = "data/sales_raw.csv"
 CHEMIN_REFERENTIEL = "data/bookworld_reference.db"
-URL_TAUX = "https://api.frankfurter.dev/v2/rate/XXX/EUR"
-TAUX_SECOURS = 1.1992  # taux GBP→EUR relevé le JJ/MM/2026, utilisé si l'API ne répond pas
+URL_TAUX = "https://api.frankfurter.dev/v2/rate/GBP/EUR"
+TAUX_SECOURS = 1.1992  # taux GBP→EUR relevé le 12/06/2026, utilisé si l'API ne répond pas
 
 def extract_catalog():
     """Scrape la première page du catalogue et renvoie le titre et le prix (GBP) des livres."""
@@ -46,6 +46,7 @@ def extract_sales():
 
     return df
 
+
 def extract_reference():
     """Lit les référentiels pays et canaux depuis la base SQLite."""
     connexion = sqlite3.connect(CHEMIN_REFERENTIEL)
@@ -81,6 +82,35 @@ def extract_exchange_rate():
         print("Taux de secours utilisé :", TAUX_SECOURS)
         return TAUX_SECOURS
 
+
+def transform(ventes, catalogue, pays, taux):
+    """Joint les sources, calcule le chiffre d'affaires et agrège les ventes par pays."""
+    # 1. Ajouter le prix de chaque livre (jointure sur le titre complet)
+    df = ventes.merge(catalogue, left_on="book_name", right_on="title", how="left")
+    print("Ventes sans prix :", df["price_gbp"].isna().sum())
+
+    # 2. Chiffre d'affaires de chaque commande, remise déduite
+    df["revenue_gbp"] = df["quantity"] * df["price_gbp"] * (1 - df["discount_rate"])
+
+    # 3. Ajouter le nom du pays (LEFT JOIN : on garde les Pays-Bas et le Portugal)
+    df = df.merge(pays, on="country_code", how="left")
+    df["country_name"] = df["country_name"].fillna("Non référencé")
+
+    # 4. Conversion en euros
+    df["revenue_eur"] = df["revenue_gbp"] * taux
+
+    # 5. Agrégation par pays
+    sales_by_country = df.groupby(["country_code", "country_name"], as_index=False).agg(
+        total_orders=("order_id", "nunique"),
+        total_quantity=("quantity", "sum"),
+        total_revenue_gbp=("revenue_gbp", "sum"),
+        total_revenue_eur=("revenue_eur", "sum"),
+    ).round(2)
+
+    print("Total commandes :", sales_by_country["total_orders"].sum())
+    return sales_by_country
+
+
 if __name__ == "__main__":
     catalogue = extract_catalog()
     print(catalogue)
@@ -95,3 +125,6 @@ if __name__ == "__main__":
     print(canaux)
 
     taux = extract_exchange_rate()
+
+    sales_by_country = transform(ventes, catalogue, pays, taux)
+    print(sales_by_country.sort_values("total_revenue_gbp", ascending=False))
