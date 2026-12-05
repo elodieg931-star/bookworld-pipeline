@@ -1,9 +1,11 @@
 import requests
 import pandas as pd
 from bs4 import BeautifulSoup
+import sqlite3
 
 URL_CATALOGUE = "https://books.toscrape.com/"
 CHEMIN_VENTES = "data/sales_raw.csv"
+CHEMIN_REFERENTIEL = "data/bookworld_reference.db"
 
 def extract_catalog():
     """Scrape la première page du catalogue et renvoie le titre et le prix (GBP) des livres."""
@@ -42,6 +44,26 @@ def extract_sales():
 
     return df
 
+def extract_reference():
+    """Lit les référentiels pays et canaux depuis la base SQLite."""
+    connexion = sqlite3.connect(CHEMIN_REFERENTIEL)
+
+    requete_pays = """
+        SELECT country_code, country_name, is_active
+        FROM countries
+    """
+    requete_canaux = """
+        SELECT channel_code, channel_name, channel_group
+        FROM channels
+        WHERE is_active = 1
+    """
+
+    pays = pd.read_sql_query(requete_pays, connexion)
+    canaux = pd.read_sql_query(requete_canaux, connexion)
+    connexion.close()
+
+    return pays, canaux
+
 
 if __name__ == "__main__":
     catalogue = extract_catalog()
@@ -51,3 +73,7 @@ if __name__ == "__main__":
     ventes = extract_sales()
     print(ventes.head())
     print(ventes.columns.tolist())
+
+    pays, canaux = extract_reference()
+    print(pays)
+    print(canaux)
