@@ -51,6 +51,8 @@ def extract_sales():
 
 
 def extract_reference():
+    if not os.path.exists(CHEMIN_REFERENTIEL):
+        raise FileNotFoundError(f"Base de référence introuvable : {CHEMIN_REFERENTIEL}")
     """Lit les référentiels pays et canaux depuis la base SQLite."""
     connexion = sqlite3.connect(CHEMIN_REFERENTIEL)
 
@@ -161,26 +163,31 @@ def load(tables):
     connexion.close()
 
 
-if __name__ == "__main__":
-    catalogue = extract_catalog()
-    print(catalogue)
-    print(len(catalogue), "livres")
-
-    ventes = extract_sales()
-    print(ventes.head())
-    print(ventes.columns.tolist())
-
-    pays, canaux = extract_reference()
-    print(pays)
-    print(canaux)
-
+def main():
+    """Point d'entrée : exécute le pipeline complet (extraction → transformation → chargement)."""
+    print("=== 1. Extraction ===")
+    try:
+        catalogue = extract_catalog()
+        ventes = extract_sales()
+        pays, canaux = extract_reference()
+    except requests.RequestException as erreur:
+        print("Échec du scraping du catalogue :", erreur)
+        print("Pipeline arrêté : sans les prix, le chiffre d'affaires ne peut pas être calculé.")
+        return
+    except FileNotFoundError as erreur:
+        print("Fichier source introuvable :", erreur)
+        print("Vérifiez que sales_raw.csv et bookworld_reference.db sont dans le dossier data/.")
+        return
     taux = extract_exchange_rate()
 
+    print("=== 2. Transformation ===")
     detail, sales_by_country = transform(ventes, catalogue, pays, taux)
-    print(sales_by_country.sort_values("total_revenue_gbp", ascending=False))
-
     tables = prepare_tables(detail, pays, canaux, sales_by_country)
-    for nom, table in tables.items():
-        print(nom, ":", len(table), "lignes")
 
+    print("=== 3. Chargement ===")
     load(tables)
+    print("Pipeline terminé. Base finale :", CHEMIN_BASE_FINALE)
+
+
+if __name__ == "__main__":
+    main()
